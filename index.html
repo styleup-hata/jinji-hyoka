@@ -709,6 +709,7 @@ let currentDetailMember = null;
 let currentStep = 0;
 let currentViewingPeriod = '';
 let feedbackTargetMember = null;
+let feedbackReturnTo = 'list'; // 'detail'=メンバー詳細から / 'list'=FB入力タブから
 
 // ============================================================
 // PIN & LOGIN
@@ -804,7 +805,14 @@ function showAdminPDFMenu() {
 }
 
 function backFromFeedback() {
-  if (currentUser.type==='admin') { showView('adminView'); showAdminFeedback(); }
+  if (currentUser.type==='admin' || currentUser.type==='manager') {
+    if (feedbackReturnTo==='detail' && feedbackTargetMember) {
+      showMemberDetail(feedbackTargetMember); // 詳細画面に戻り、修正内容を反映
+    } else {
+      setHeader(currentUser.type==='admin' ? '管理者ダッシュボード' : '店長ダッシュボード（'+currentUser.store+'）');
+      showView('adminView'); showAdminFeedback();
+    }
+  }
   else { showView('homeView'); renderStaffHome(); }
 }
 
@@ -1206,12 +1214,14 @@ function renderEvalDetail(member, ev, periodKey, isAdmin) {
         <div class="feedback-text">${ev.feedback}</div>
       </div>
       ${ev.feedbackAt?`<div style="font-size:11px;color:var(--c-muted);text-align:right;">入力日時: ${new Date(ev.feedbackAt).toLocaleString('ja-JP')}</div>`:''}
+      ${ev.feedbackUpdatedAt?`<div style="font-size:11px;color:var(--c-muted);text-align:right;">最終修正: ${new Date(ev.feedbackUpdatedAt).toLocaleString('ja-JP')}</div>`:''}
+      ${isAdmin?`<button class="btn btn-secondary" style="margin-top:12px;" onclick="feedbackReturnTo='detail';openFeedbackInput('${member.id}')">✏️ フィードバック・評価点を修正する</button>`:''}
     </div>`;
-  } else if (isAdmin || canGiveFeedback(currentUser)) {
+  } else if (isAdmin) {
     html += `<div class="card">
       <div class="card-title">💜 フィードバックコメント</div>
       <div style="font-size:13px;color:var(--c-muted);margin-bottom:12px;">まだフィードバックが入力されていません。</div>
-      <button class="btn btn-purple" onclick="openFeedbackInput('${member.id}')">✏️ フィードバックを入力する</button>
+      <button class="btn btn-purple" onclick="feedbackReturnTo='detail';openFeedbackInput('${member.id}')">✏️ フィードバックを入力する</button>
     </div>`;
   }
 
@@ -1242,7 +1252,8 @@ function openFeedbackInput(memberId) {
   feedbackTargetMember = memberId;
   const member = getMembers().find(m=>m.id===memberId);
   const ev = getMemberEval(currentViewingPeriod, memberId);
-  setHeader(`${member.name} へのフィードバック`);
+  const isEditFB = !!(ev.feedback && ev.feedback.trim());
+  setHeader(`${member.name} へのフィードバック${isEditFB?'（修正）':''}`);
 
   // 定性評価項目ごとの1次・2次入力フォームを生成
   const roleData2 = ALL_ITEMS[member.role] || ALL_ITEMS.STAFF;
@@ -1304,7 +1315,9 @@ function openFeedbackInput(memberId) {
     </div>
     <div class="card">
       <div class="card-title">💜 フィードバックコメント</div>
-      <p style="font-size:12px;color:var(--c-muted);margin-bottom:10px;">面談しながら入力してください。</p>
+      ${isEditFB
+        ? `<div class="info-banner" style="margin:0 0 10px;">✏️ 入力済みのフィードバックを修正しています。内容を直して「保存する」を押してください。</div>`
+        : `<p style="font-size:12px;color:var(--c-muted);margin-bottom:10px;">面談しながら入力してください。</p>`}
       <textarea class="feedback-textarea" id="feedbackText" placeholder="フィードバックコメントを入力してください...">${ev.feedback||''}</textarea>
       <div style="margin-top:14px;display:flex;gap:10px;">
         <button class="step-prev-btn" style="flex:1;" onclick="backFromFeedback()">キャンセル</button>
@@ -1336,8 +1349,14 @@ async function saveFeedback() {
 
   // フィードバックコメント
   const text = document.getElementById('feedbackText')?.value || '';
+  const wasEntered = !!(ev.feedback && ev.feedback.trim());
+  const nowIso = new Date().toISOString();
   ev.feedback = text;
-  ev.feedbackAt = new Date().toISOString();
+  if (wasEntered && ev.feedbackAt) {
+    ev.feedbackUpdatedAt = nowIso; // 修正時は初回入力日時を残し、最終修正日時を記録
+  } else {
+    ev.feedbackAt = nowIso;
+  }
 
   // 1次・2次どちらか入力があれば面談完了
   const hasFirst = Object.keys(ev.firstScores).length > 0;
@@ -1359,7 +1378,7 @@ const ok = await saveDB(window._db);
         redirect:'follow'
       });
     } catch(e){ console.warn('LINE通知失敗:', e); }
-    showToast(ok?'💾 保存しました':'⚠️ ローカルに保存しました');
+    showToast(ok?(wasEntered?'💾 修正を保存しました':'💾 保存しました'):'⚠️ ローカルに保存しました');
     backFromFeedback();
 }
 
@@ -1775,7 +1794,7 @@ function showAdminFeedback() {
           <div><div class="member-name">${m.name}</div><div class="member-meta">${getRoleLabel(m.role)} ｜ ${hasF?'<span style="color:#8e44ad;font-weight:700;">💬 入力済み</span>':'<span style="color:var(--c-muted);">未入力</span>'}</div></div>
         </div>
         ${hasF?`<div class="feedback-box"><div class="feedback-label">入力済みフィードバック</div><div class="feedback-text" style="font-size:12px;">${ev.feedback.substring(0,80)}${ev.feedback.length>80?'...':''}</div></div>`:''}
-        <button class="btn ${hasF?'btn-secondary':'btn-purple'} btn-sm" onclick="currentViewingPeriod='${period}';openFeedbackInput('${m.id}')">
+        <button class="btn ${hasF?'btn-secondary':'btn-purple'} btn-sm" onclick="currentViewingPeriod='${period}';feedbackReturnTo='list';openFeedbackInput('${m.id}')">
           ${hasF?'✏️ 編集する':'✏️ フィードバックを入力する'}
         </button>
       </div>`;
